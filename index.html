@@ -140,23 +140,32 @@ function match(text){
 }
 /* Voz: Vosk reconoce en el propio dispositivo, con el mismo micrófono que se graba */
 const MODEL='https://huggingface.co/Andesprit/vosk-small/resolve/main/vosk-model-small-es-0.42.tar.gz';
-let audio,node,source,srcStream,recognizer,loading,mix,heard=0,level=0,lastText='';
+let audio,node,source,srcStream,recognizer,loading,mix,model,step=1,heard=0,level=0,lastText='';
 const bars=Array.from({length:64},()=>$('wave').appendChild(document.createElement('i')));
 function loadVoice(){
   if(!loading)loading=(async()=>{
     say('Cargando voz… La primera vez descarga unos 40 MB');
-    const model=await Vosk.createModel(MODEL);
-    recognizer=new model.KaldiRecognizer(audio.sampleRate);
-    const use=t=>{
-      if(!listening||!t||t===lastText)return;
-      lastText=t;heard=Date.now();
-      say('Oigo: '+t.split(' ').slice(-4).join(' '));
-      match(t);
-    };
-    recognizer.on('partialresult',m=>use(m.result.partial));
-    recognizer.on('result',m=>use(m.result.text));
+    model=await Vosk.createModel(MODEL);
+    newRecognizer();
   })().catch(e=>{loading=null;throw e});
   return loading;
+}
+/* El reconocedor solo busca las palabras del guion: responde antes y acierta más */
+function newRecognizer(){
+  if(!model)return;
+  if(recognizer)recognizer.remove();
+  const vocab=script.replace(/\[[^\]]*\]/g,' ').toLowerCase().match(/[a-záéíóúüñ]+/g)||[];
+  step=Math.max(1,Math.round(audio.sampleRate/16000));
+  recognizer=new model.KaldiRecognizer(audio.sampleRate/step,JSON.stringify([...new Set(vocab),'[unk]']));
+  const use=t=>{
+    t=(t||'').replace(/\[unk\]/g,' ').trim().replace(/\s+/g,' ');
+    if(!listening||!t||t===lastText)return;
+    lastText=t;heard=Date.now();
+    say('Oigo: '+t.split(' ').slice(-4).join(' '));
+    match(t);
+  };
+  recognizer.on('partialresult',m=>use(m.result.partial));
+  recognizer.on('result',m=>{use(m.result.text);lastText=''});
 }
 async function startVoice(){
   if(!audio)audio=new (window.AudioContext||window.webkitAudioContext)();
@@ -166,12 +175,16 @@ async function startVoice(){
     if(source)source.disconnect();
     srcStream=stream;
     source=audio.createMediaStreamSource(stream);
-    node=audio.createScriptProcessor(4096,1,1);
+    node=audio.createScriptProcessor(2048,1,1);
     node.onaudioprocess=e=>{
       const d=e.inputBuffer.getChannelData(0);
       let sum=0;for(const v of d)sum+=v*v;
       level=Math.sqrt(sum/d.length);
-      if(listening&&recognizer)recognizer.acceptWaveformFloat(new Float32Array(d),audio.sampleRate);
+      if(!listening||!recognizer)return;
+      /* A 16 kHz hay tres veces menos datos que procesar */
+      const small=new Float32Array(Math.floor(d.length/step));
+      for(let i=0;i<small.length;i++){let t=0;for(let k=0;k<step;k++)t+=d[i*step+k];small[i]=t/step}
+      recognizer.acceptWaveformFloat(small,audio.sampleRate/step);
     };
     source.connect(node);node.connect(audio.destination);
     /* Pista para grabar: sale del mismo audio que oye el reconocimiento */
@@ -288,9 +301,11 @@ function layout(){
 addEventListener('resize',layout);
 addEventListener('orientationchange',()=>setTimeout(layout,300));
 layout();
-(function draw(){
+let drawn=0;
+(function draw(now=0){
   const v=$('cam');
-  if(v.videoWidth){
+  if(v.videoWidth&&now-drawn>=30){
+    drawn=now;
     const k=Math.max(out.width/v.videoWidth,out.height/v.videoHeight),w=v.videoWidth*k,h=v.videoHeight*k;
     ctx.drawImage(v,(out.width-w)/2,(out.height-h)/2,w,h);
   }
@@ -305,7 +320,7 @@ const zoom=d=>{size=Math.max(18,Math.min(42,size+d));$('view').style.fontSize=si
 $('smaller').onclick=()=>zoom(-2);
 $('bigger').onclick=()=>zoom(2);
 $('edit').onclick=()=>{if(listening)stopVoice();$('text').value=script;$('editor').hidden=false};
-$('save').onclick=()=>{script=$('text').value.trim()||script;store.set(KEY,script);$('editor').hidden=true;render()};
+$('save').onclick=()=>{script=$('text').value.trim()||script;store.set(KEY,script);newRecognizer();$('editor').hidden=true;render()};
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){
     if(recorder&&recorder.state==='recording')recorder.stop();
