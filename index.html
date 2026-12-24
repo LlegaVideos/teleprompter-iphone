@@ -42,7 +42,7 @@ nav button{padding:9px 14px}
 #view span.cue{color:#8a8a90}
 #bar{display:flex;align-items:center;gap:10px;padding:8px 16px}
 #wave{display:flex;align-items:center;justify-content:space-between;gap:2px;height:28px;flex:1;min-width:0;overflow:hidden}
-#wave i{flex:1;max-width:4px;height:4px;border-radius:3px;background:#48484c}
+#wave i{flex:1;max-width:4px;height:4px;border-radius:3px;background:#48484c;transition:height .08s ease-out}
 #wave.live i{background:#f2c94c}
 .round{width:40px;height:40px;flex:none;padding:0;display:grid;place-items:center;background:#242428}
 #voice.on{background:#242428;color:#f2c94c}
@@ -140,7 +140,8 @@ function match(text){
 }
 /* Voz: Vosk reconoce en el propio dispositivo, con el mismo micrófono que se graba */
 const MODEL='https://huggingface.co/Andesprit/vosk-small/resolve/main/vosk-model-small-es-0.42.tar.gz';
-let audio,node,source,srcStream,recognizer,loading,mix,model,step=1,heard=0,level=0,lastText='';
+let audio,node,source,gainNode,srcStream,recognizer,loading,mix,model,step=1,heard=0,level=0,lastText='';
+const MIC_GAIN=3.5; // Multiplicador de ganancia del micrófono (sube o baja aquí si lo necesitas)
 const bars=Array.from({length:64},()=>$('wave').appendChild(document.createElement('i')));
 function loadVoice(){
   if(!loading)loading=(async()=>{
@@ -173,8 +174,13 @@ async function startVoice(){
   if(!await camera())return false;
   if(srcStream!==stream){
     if(source)source.disconnect();
+    if(gainNode)gainNode.disconnect();
     srcStream=stream;
     source=audio.createMediaStreamSource(stream);
+    gainNode=audio.createGain();
+    gainNode.gain.value=MIC_GAIN;
+    source.connect(gainNode);
+
     node=audio.createScriptProcessor(2048,1,1);
     node.onaudioprocess=e=>{
       const d=e.inputBuffer.getChannelData(0);
@@ -183,13 +189,13 @@ async function startVoice(){
       if(!listening||!recognizer)return;
       /* A 16 kHz hay tres veces menos datos que procesar */
       const small=new Float32Array(Math.floor(d.length/step));
-      for(let i=0;i<small.length;i++){let t=0;for(let k=0;k<step;k++)t+=d[i*step+k];small[i]=t/step}
+      for(let i=0;i<small.length;i++){let t=0;for(let k=0;k<step;k++)t+=d[i*step+k];small[i]=Math.max(-1,Math.min(1,t/step))}
       recognizer.acceptWaveformFloat(small,audio.sampleRate/step);
     };
-    source.connect(node);node.connect(audio.destination);
-    /* Pista para grabar: sale del mismo audio que oye el reconocimiento */
+    gainNode.connect(node);node.connect(audio.destination);
+    /* Pista para grabar: sale del mismo audio amplificado que oye el reconocimiento */
     mix=audio.createMediaStreamDestination();
-    source.connect(mix);
+    gainNode.connect(mix);
   }
   try{await loadVoice()}catch{say('No se pudo cargar la voz. Revisa la conexión y recarga.');return false}
   listening=true;lastText='';$('voice').classList.add('on');awake();
@@ -199,11 +205,11 @@ async function startVoice(){
 function stopVoice(){
   listening=false;$('voice').classList.remove('on');say('Voz en pausa');
 }
-/* Señal de voz: volumen real del micrófono */
+/* Señal de voz: volumen real amplificado del micrófono */
 setInterval(()=>{
   $('wave').classList.toggle('live',listening);
-  bars.forEach(b=>b.style.height=(listening?4+Math.min(22,level*220)*(.4+Math.random()*.6):4)+'px');
-},90);
+  bars.forEach(b=>b.style.height=(listening?4+Math.min(24,level*520)*(.35+Math.random()*.65):4)+'px');
+},80);
 
 async function awake(){try{lock=await navigator.wakeLock.request('screen')}catch{}}
 
@@ -211,7 +217,7 @@ async function awake(){try{lock=await navigator.wakeLock.request('screen')}catch
 async function camera(){
   if(stream&&stream.getTracks().every(t=>t.readyState==='live'))return true;
   try{
-    stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:true,autoGainControl:true},video:{facingMode:'user',width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}}});
+    stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:true},video:{facingMode:'user',width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}}});
     $('cam').srcObject=stream;$('cam').play().catch(()=>{});return true;
   }catch{say('No hay acceso a cámara o micrófono. Revisa los permisos de Safari.');return false}
 }
