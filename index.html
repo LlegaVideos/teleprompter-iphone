@@ -84,12 +84,13 @@ body.land.camright #stage,body.land.camright nav{grid-column:1}
 </div>
 
 <div class="panel" id="result" hidden>
-<p><span id="help">Vídeo listo (sin sonido). Pulsa el botón y elige <b>Guardar vídeo</b> para enviarlo a Fotos.</span></p>
+<p><span id="help">Vídeo listo. Pulsa el botón y elige <b>Guardar vídeo</b> para enviarlo a Fotos.</span></p>
 <button id="share" class="on">Guardar en Fotos</button>
 <button id="download">Descargar en Archivos</button>
 <button id="close">Cerrar</button>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/vosk-browser@0.0.8/dist/vosk.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const KEY='textream_prompter_script_v1';
@@ -137,68 +138,66 @@ function match(text){
   }
   if(best>=0)go(best+1);
 }
-let fails=0;
-function startVoice(){
-  if(!(window.SpeechRecognition||window.webkitSpeechRecognition)){say('Sin reconocimiento de voz. Abre la página en Safari.');return false}
-  listening=true;fails=0;$('voice').classList.add('on');awake();
+/* Voz: Vosk reconoce en el propio dispositivo, con el mismo micrófono que se graba */
+const MODEL='https://huggingface.co/Andesprit/vosk-small/resolve/main/vosk-model-small-es-0.42.tar.gz';
+let audio,node,source,srcStream,recognizer,loading,heard=0,level=0,lastText='';
+const bars=Array.from({length:64},()=>$('wave').appendChild(document.createElement('i')));
+function loadVoice(){
+  if(!loading)loading=(async()=>{
+    say('Cargando voz… La primera vez descarga unos 40 MB');
+    const model=await Vosk.createModel(MODEL);
+    recognizer=new model.KaldiRecognizer(audio.sampleRate);
+    const use=t=>{
+      if(!listening||!t||t===lastText)return;
+      lastText=t;heard=Date.now();
+      say('Oigo: '+t.split(' ').slice(-4).join(' '));
+      match(t);
+    };
+    recognizer.on('partialresult',m=>use(m.result.partial));
+    recognizer.on('result',m=>use(m.result.text));
+  })().catch(e=>{loading=null;throw e});
+  return loading;
+}
+async function startVoice(){
+  if(!audio)audio=new (window.AudioContext||window.webkitAudioContext)();
+  audio.resume();
+  if(!await camera())return false;
+  if(srcStream!==stream){
+    if(source)source.disconnect();
+    srcStream=stream;
+    source=audio.createMediaStreamSource(stream);
+    node=audio.createScriptProcessor(4096,1,1);
+    node.onaudioprocess=e=>{
+      const d=e.inputBuffer.getChannelData(0);
+      let sum=0;for(const v of d)sum+=v*v;
+      level=Math.sqrt(sum/d.length);
+      if(listening&&recognizer)recognizer.acceptWaveformFloat(new Float32Array(d),audio.sampleRate);
+    };
+    source.connect(node);node.connect(audio.destination);
+  }
+  try{await loadVoice()}catch{say('No se pudo cargar la voz. Revisa la conexión y recarga.');return false}
+  listening=true;lastText='';$('voice').classList.add('on');awake();
   say('Escuchando');
-  if(!recog)boot();
   return true;
 }
-function boot(){
-  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  let opened=false;
-  const r=recog=new SR();
-  r.lang='es-ES';r.continuous=true;r.interimResults=true;
-  r.onaudiostart=()=>{opened=true;fails=0};
-  r.onresult=e=>{
-    if(!listening)return;
-    heard=Date.now();
-    let t='';
-    for(let i=e.resultIndex;i<e.results.length;i++)t+=' '+e.results[i][0].transcript;
-    say('Oigo: '+t.trim().split(/\s+/).slice(-4).join(' '));
-    match(t);
-  };
-  r.onerror=e=>{
-    if(['not-allowed','service-not-allowed','audio-capture'].includes(e.error)){
-      fails=9;say('Voz bloqueada ('+e.error+'). Revisa micrófono y Dictado.');
-    }else if(e.error!=='aborted')say('Aviso de voz: '+e.error);
-  };
-  r.onend=()=>{
-    if(r!==recog)return;
-    if(!listening){recog=null;return}
-    if(location.protocol==='file:'||(!opened&&++fails>=3)||fails>=9){
-      recog=null;const msg=$('status').textContent;stopVoice();say(msg+' · Toca el micrófono o recarga.');return;
-    }
-    setTimeout(()=>{
-      if(r!==recog)return;
-      if(!listening){recog=null;return}
-      try{r.start()}catch{boot()}
-    },300);
-  };
-  try{r.start()}catch{recog=null;stopVoice();say('No se pudo iniciar la voz. Recarga la página.')}
-}
 function stopVoice(){
-  listening=false;heard=0;$('voice').classList.remove('on');say('Voz en pausa');
+  listening=false;$('voice').classList.remove('on');say('Voz en pausa');
 }
-/* Señal de voz: se anima con lo que detecta el reconocimiento, sin abrir otro micrófono */
-let heard=0;
-const bars=Array.from({length:64},()=>$('wave').appendChild(document.createElement('i')));
+/* Señal de voz: volumen real del micrófono */
 setInterval(()=>{
-  const talking=listening&&Date.now()-heard<700;
   $('wave').classList.toggle('live',listening);
-  bars.forEach(b=>b.style.height=(talking?5+Math.random()*21:4)+'px');
+  bars.forEach(b=>b.style.height=(listening?4+Math.min(22,level*220)*(.4+Math.random()*.6):4)+'px');
 },90);
 
 async function awake(){try{lock=await navigator.wakeLock.request('screen')}catch{}}
 
-/* Cámara sin audio: el micrófono queda libre para la voz */
+/* Cámara y micrófono */
 async function camera(){
-  if(stream&&stream.getVideoTracks()[0].readyState==='live')return true;
+  if(stream&&stream.getTracks().every(t=>t.readyState==='live'))return true;
   try{
-    stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}}});
+    stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:true,autoGainControl:true},video:{facingMode:'user',width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}}});
     $('cam').srcObject=stream;$('cam').play().catch(()=>{});return true;
-  }catch{say('No hay acceso a la cámara. Revisa los permisos de Safari.');return false}
+  }catch{say('No hay acceso a cámara o micrófono. Revisa los permisos de Safari.');return false}
 }
 
 /* Grabación */
@@ -208,13 +207,13 @@ async function record(){
   if(recorder&&recorder.state==='recording'){recorder.stop();return}
   if(!window.MediaRecorder||!MediaRecorder.isTypeSupported('video/mp4')){say('Este navegador no graba en MP4');return}
   busy=true;
-  if(!listening)startVoice();
+  if(!listening)await startVoice();
   if(!await camera()){busy=false;return}
   for(const n of [3,2,1]){$('count').textContent=n;await wait(1000)}
   $('count').textContent='';
   try{
     chunks=[];
-    recorder=new MediaRecorder(out.captureStream(30),{mimeType:'video/mp4',videoBitsPerSecond:12000000});
+    recorder=new MediaRecorder(new MediaStream([...out.captureStream(30).getVideoTracks(),...stream.getAudioTracks()]),{mimeType:'video/mp4',videoBitsPerSecond:12000000});
     recorder.ondataavailable=e=>e.data.size&&chunks.push(e.data);
     recorder.onstop=finish;
     recorder.start(1000);
@@ -226,7 +225,7 @@ async function record(){
     const s=Math.floor((Date.now()-t0)/1000);
     $('rec').textContent='Parar '+String(s/60|0).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
   },500);
-  say('Grabando. Da una palmada para sincronizar.');
+  say('Grabando con sonido');
 }
 function finish(){
   clearInterval(timer);$('rec').textContent='Grabar';
@@ -259,7 +258,7 @@ if(isMac){
   $('share').hidden=true;
   $('download').textContent='Descargar vídeo';
   $('download').className='on';
-  $('help').textContent='Vídeo listo (sin sonido). Descárgalo y arrástralo desde Descargas a la app Fotos.';
+  $('help').textContent='Vídeo listo. Descárgalo y arrástralo desde Descargas a la app Fotos.';
   document.addEventListener('keydown',e=>{
     if(e.repeat||e.metaKey||e.ctrlKey||!$('editor').hidden||!$('result').hidden)return;
     const k={Space:'voice',KeyR:'rec',KeyI:'reset'}[e.code];
