@@ -47,6 +47,20 @@ nav button{padding:9px 14px}
 .round{width:40px;height:40px;flex:none;padding:0;display:grid;place-items:center;background:#242428}
 #voice.on{background:#242428;color:#f2c94c}
 #status{padding:0 12px 10px;font-size:12px;color:#8a8a90}
+body{display:flex;flex-direction:column;height:100dvh;padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
+video{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none;transform:none}
+#card{position:static;width:100%;max-width:640px;margin:0 auto;flex:none}
+#stage{flex:1;min-height:0;min-width:0;position:relative}
+#out{position:absolute;inset:6px 0;margin:auto;max-width:100%;max-height:calc(100% - 12px);border-radius:12px;transform:scaleX(-1);background:#111}
+nav{position:static;flex:none}
+body.land{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:minmax(0,1fr) auto;column-gap:8px}
+body.land #card{grid-column:1;grid-row:1/3;display:flex;flex-direction:column;min-height:0;max-width:none}
+body.land #view{flex:1;height:auto;min-height:0}
+body.land #stage{grid-column:2;grid-row:1}
+body.land nav{grid-column:2;grid-row:2;gap:6px;padding:4px 0 calc(env(safe-area-inset-bottom,0px) + 4px)}
+body.land nav button{padding:9px 13px}
+body.land.camright #card{grid-column:2}
+body.land.camright #stage,body.land.camright nav{grid-column:1}
 </style>
 </head>
 <body>
@@ -55,6 +69,7 @@ nav button{padding:9px 14px}
 <div id="bar"><div id="wave" aria-hidden="true"></div><button id="voice" class="round" aria-label="Activar o parar la voz"><svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm7-3h-2a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1a7 7 0 0 0 6-6.9Z"/></svg></button>
 <button id="edit" class="round" aria-label="Editar guion">✕</button></div>
 <div id="status">Pulsa el micrófono para ensayar o Grabar para empezar</div></div>
+<div id="stage"><canvas id="out" width="1080" height="1920"></canvas></div>
 <div id="count"></div>
 <nav>
 <button id="smaller">A−</button>
@@ -79,7 +94,7 @@ nav button{padding:9px 14px}
 const $=id=>document.getElementById(id);
 const KEY='textream_prompter_script_v1';
 const store={get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
-let script=store.get(KEY)||'Hola, este es tu teleprompter. [sonrisa] Pulsa Guion para pegar tu texto y después pulsa Grabar.';
+let script=store.get(KEY)||'Hola, este es tu teleprompter. [sonrisa] Pulsa la ✕ para pegar tu texto y después pulsa Grabar.';
 const isMac=/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints<2;
 let words=[],pos=0,size=isMac?34:26;
 let stream,recorder,chunks=[],file,timer,listening=false,recog,lastResult=0,lock,busy=false;
@@ -122,60 +137,58 @@ function match(text){
   }
   if(best>=0)go(best+1);
 }
+let fails=0;
 function startVoice(){
-  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-  if(!SR){say('Sin reconocimiento de voz. Abre la página en Safari.');return false}
-  listening=true;$('voice').classList.add('on');
-  let fails=0;
-  const listen=()=>{
-    if(!listening)return;
-    const r=recog=new SR();
-    r.lang='es-ES';r.continuous=true;r.interimResults=true;
-    let opened=false;
-    r.onaudiostart=()=>{opened=true;fails=0;lastResult=Date.now();live=true};
-    r.onresult=e=>{
-      lastResult=heard=Date.now();
-      let t='';
-      for(let i=e.resultIndex;i<e.results.length;i++)t+=' '+e.results[i][0].transcript;
-      match(t);
-    };
-    r.onerror=e=>{
-      if(['not-allowed','service-not-allowed','audio-capture'].includes(e.error)){
-        stopVoice();say('Voz bloqueada ('+e.error+'). Revisa micrófono y Dictado.');
-      }
-    };
-    r.onend=()=>{
-      if(r!==recog)return;
-      live=false;
-      /* Sin reinicio automático si el permiso no se puede guardar o el micrófono no llega a abrirse */
-      if(location.protocol==='file:'){stopVoice();say('Archivo local: toca el micrófono para seguir. Súbelo a GitHub para que sea continuo.');return}
-      if(!opened&&++fails>=2){stopVoice();say('No se pudo abrir el micrófono. Revisa el permiso y vuelve a tocarlo.');return}
-      setTimeout(listen,300);
-    };
-    try{r.start()}catch{setTimeout(listen,800)}
-  };
-  lastResult=Date.now();listen();awake();
+  if(!(window.SpeechRecognition||window.webkitSpeechRecognition)){say('Sin reconocimiento de voz. Abre la página en Safari.');return false}
+  listening=true;fails=0;$('voice').classList.add('on');awake();
   say('Escuchando');
+  if(!recog)boot();
   return true;
 }
+function boot(){
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  let opened=false;
+  const r=recog=new SR();
+  r.lang='es-ES';r.continuous=true;r.interimResults=true;
+  r.onaudiostart=()=>{opened=true;fails=0};
+  r.onresult=e=>{
+    if(!listening)return;
+    heard=Date.now();
+    let t='';
+    for(let i=e.resultIndex;i<e.results.length;i++)t+=' '+e.results[i][0].transcript;
+    say('Oigo: '+t.trim().split(/\s+/).slice(-4).join(' '));
+    match(t);
+  };
+  r.onerror=e=>{
+    if(['not-allowed','service-not-allowed','audio-capture'].includes(e.error)){
+      fails=9;say('Voz bloqueada ('+e.error+'). Revisa micrófono y Dictado.');
+    }else if(e.error!=='aborted')say('Aviso de voz: '+e.error);
+  };
+  r.onend=()=>{
+    if(r!==recog)return;
+    if(!listening){recog=null;return}
+    if(location.protocol==='file:'||(!opened&&++fails>=3)||fails>=9){
+      recog=null;const msg=$('status').textContent;stopVoice();say(msg+' · Toca el micrófono o recarga.');return;
+    }
+    setTimeout(()=>{
+      if(r!==recog)return;
+      if(!listening){recog=null;return}
+      try{r.start()}catch{boot()}
+    },300);
+  };
+  try{r.start()}catch{recog=null;stopVoice();say('No se pudo iniciar la voz. Recarga la página.')}
+}
 function stopVoice(){
-  listening=false;$('voice').classList.remove('on');
-  try{recog&&recog.abort()}catch{}
-  recog=null;say('Voz en pausa');heard=0;live=false;
+  listening=false;heard=0;$('voice').classList.remove('on');say('Voz en pausa');
 }
 /* Señal de voz: se anima con lo que detecta el reconocimiento, sin abrir otro micrófono */
-let heard=0,live=false;
+let heard=0;
 const bars=Array.from({length:64},()=>$('wave').appendChild(document.createElement('i')));
 setInterval(()=>{
   const talking=listening&&Date.now()-heard<700;
   $('wave').classList.toggle('live',listening);
   bars.forEach(b=>b.style.height=(talking?5+Math.random()*21:4)+'px');
 },90);
-
-/* Si el reconocimiento se queda sordo, se reinicia */
-setInterval(()=>{
-  if(listening&&live&&Date.now()-lastResult>10000){lastResult=Date.now();try{recog.abort()}catch{}}
-},2000);
 
 async function awake(){try{lock=await navigator.wakeLock.request('screen')}catch{}}
 
@@ -184,7 +197,7 @@ async function camera(){
   if(stream&&stream.getVideoTracks()[0].readyState==='live')return true;
   try{
     stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}}});
-    $('cam').srcObject=stream;return true;
+    $('cam').srcObject=stream;$('cam').play().catch(()=>{});return true;
   }catch{say('No hay acceso a la cámara. Revisa los permisos de Safari.');return false}
 }
 
@@ -201,7 +214,7 @@ async function record(){
   $('count').textContent='';
   try{
     chunks=[];
-    recorder=new MediaRecorder(stream,{mimeType:'video/mp4',videoBitsPerSecond:12000000});
+    recorder=new MediaRecorder(out.captureStream(30),{mimeType:'video/mp4',videoBitsPerSecond:12000000});
     recorder.ondataavailable=e=>e.data.size&&chunks.push(e.data);
     recorder.onstop=finish;
     recorder.start(1000);
@@ -256,12 +269,29 @@ if(isMac){
   });
 }
 
-/* Muestra la resolución y orientación reales de la cámara */
-$('cam').onresize=()=>{
+/* Disposición: en horizontal, el texto va en la mitad más cercana a la cámara */
+const out=$('out'),ctx=out.getContext('2d');
+const recording=()=>recorder&&recorder.state==='recording';
+function layout(){
+  const wide=innerWidth>innerHeight;
+  const angle=typeof window.orientation==='number'?window.orientation:(screen.orientation?screen.orientation.angle:0);
+  document.body.classList.toggle('land',wide&&!isMac);
+  document.body.classList.toggle('camright',angle===-90||angle===270);
+  const w=wide?1920:1080,h=wide?1080:1920;
+  if(!recording()&&(out.width!==w||out.height!==h)){out.width=w;out.height=h}
+  setTimeout(()=>go(pos),100);
+}
+addEventListener('resize',layout);
+addEventListener('orientationchange',()=>setTimeout(layout,300));
+layout();
+(function draw(){
   const v=$('cam');
-  if(v.videoWidth&&!(recorder&&recorder.state==='recording'))
-    say('Cámara: '+v.videoWidth+'×'+v.videoHeight+(v.videoWidth>v.videoHeight?' (horizontal)':' (vertical)'));
-};
+  if(v.videoWidth){
+    const k=Math.max(out.width/v.videoWidth,out.height/v.videoHeight),w=v.videoWidth*k,h=v.videoHeight*k;
+    ctx.drawImage(v,(out.width-w)/2,(out.height-h)/2,w,h);
+  }
+  requestAnimationFrame(draw);
+})();
 
 /* Controles */
 $('rec').onclick=record;
