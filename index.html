@@ -140,7 +140,7 @@ function match(text){
 }
 /* Voz: Vosk reconoce en el propio dispositivo, con el mismo micrófono que se graba */
 const MODEL='https://huggingface.co/Andesprit/vosk-small/resolve/main/vosk-model-small-es-0.42.tar.gz';
-let audio,node,source,srcStream,recognizer,loading,heard=0,level=0,lastText='';
+let audio,node,source,srcStream,recognizer,loading,mix,heard=0,level=0,lastText='';
 const bars=Array.from({length:64},()=>$('wave').appendChild(document.createElement('i')));
 function loadVoice(){
   if(!loading)loading=(async()=>{
@@ -174,6 +174,9 @@ async function startVoice(){
       if(listening&&recognizer)recognizer.acceptWaveformFloat(new Float32Array(d),audio.sampleRate);
     };
     source.connect(node);node.connect(audio.destination);
+    /* Pista para grabar: sale del mismo audio que oye el reconocimiento */
+    mix=audio.createMediaStreamDestination();
+    source.connect(mix);
   }
   try{await loadVoice()}catch{say('No se pudo cargar la voz. Revisa la conexión y recarga.');return false}
   listening=true;lastText='';$('voice').classList.add('on');awake();
@@ -207,13 +210,15 @@ async function record(){
   if(recorder&&recorder.state==='recording'){recorder.stop();return}
   if(!window.MediaRecorder||!MediaRecorder.isTypeSupported('video/mp4')){say('Este navegador no graba en MP4');return}
   busy=true;
-  if(!listening)await startVoice();
+  await startVoice();
   if(!await camera()){busy=false;return}
   for(const n of [3,2,1]){$('count').textContent=n;await wait(1000)}
   $('count').textContent='';
   try{
+    await audio.resume();
+    if(!mix)throw 0;
     chunks=[];
-    recorder=new MediaRecorder(new MediaStream([...out.captureStream(30).getVideoTracks(),...stream.getAudioTracks()]),{mimeType:'video/mp4',videoBitsPerSecond:12000000});
+    recorder=new MediaRecorder(new MediaStream([...out.captureStream(30).getVideoTracks(),...mix.stream.getAudioTracks()]),{mimeType:['video/mp4;codecs="avc1.640028,mp4a.40.2"','video/mp4;codecs="avc1,mp4a.40.2"','video/mp4'].find(t=>MediaRecorder.isTypeSupported(t)),videoBitsPerSecond:12000000,audioBitsPerSecond:128000});
     recorder.ondataavailable=e=>e.data.size&&chunks.push(e.data);
     recorder.onstop=finish;
     recorder.start(1000);
